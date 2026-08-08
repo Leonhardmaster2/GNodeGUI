@@ -8,6 +8,7 @@
 #include <QLineEdit>
 #include <QMenu>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPixmap>
 #include <QStyle>
 
@@ -36,16 +37,22 @@ GraphicsGroup::GraphicsGroup(QGraphicsItem *parent)
   this->setFlag(QGraphicsItem::ItemIsSelectable, true);
   this->setFlag(QGraphicsItem::ItemIsMovable, true);
   this->setAcceptHoverEvents(true);
+  this->setZValue(-3.f); // behind nodes, links and comments
   this->setRect(0.f, 0.f, GN_STYLE->group.default_width, GN_STYLE->group.default_height);
 
-  // Create a caption text item at the top middle of the rectangle
+  // Caption text item, left-aligned inside the beveled header strip
   this->caption_item = new QGraphicsTextItem("Double-click to edit caption", this);
   this->caption_item->setTextInteractionFlags(Qt::NoTextInteraction);
   this->caption_item->setFlag(QGraphicsItem::ItemIsSelectable, false);
 
   QFont font = this->caption_item->font();
   font.setBold(GN_STYLE->group.bold_caption);
+  font.setCapitalization(QFont::AllUppercase);
+  font.setLetterSpacing(QFont::AbsoluteSpacing, 1.2);
   this->caption_item->setFont(font);
+
+  // section-title ink; state is encoded by the border, not the caption fill
+  this->caption_item->setDefaultTextColor(GN_STYLE->node.color_caption);
 
   this->set_color(GN_STYLE->group.color);
   this->update_caption_position();
@@ -249,6 +256,14 @@ void GraphicsGroup::mouseDoubleClickEvent(QGraphicsSceneMouseEvent *event)
 
 void GraphicsGroup::mousePressEvent(QGraphicsSceneMouseEvent *event)
 {
+  // alt is reserved for pulling nodes out of wire chains: let the
+  // press fall through to the node underneath
+  if (event->modifiers() & Qt::AltModifier)
+  {
+    event->ignore();
+    return;
+  }
+
   if (event->button() == Qt::LeftButton)
   {
     // --- resizing and dragging
@@ -357,28 +372,75 @@ void GraphicsGroup::paint(QPainter                       *painter,
   Q_UNUSED(widget);
 
   painter->save();
+  painter->setRenderHint(QPainter::Antialiasing, true);
 
-  // set the pen depending on the state (selected, hovered, or default)
-  qreal pen_width = GN_STYLE->group.pen_width;
+  const QRectF r = this->rect();
+  const float  radius = GN_STYLE->group.rounding_radius;
+  const float  header_h = std::min(GN_STYLE->group.header_height, (float)r.height());
+
+  QPainterPath body_path;
+  body_path.addRoundedRect(r, radius, radius);
+
+  // --- Section body: low-opacity #2b2b2b so nodes inside stay readable
+
+  QColor body = GN_STYLE->group.color_body;
+  body.setAlphaF(GN_STYLE->group.body_alpha);
+  painter->setPen(Qt::NoPen);
+  painter->setBrush(body);
+  painter->drawPath(body_path);
+
+  // --- Header strip: beveled #333333 band, clipped to the rounded top
+
+  const QRectF strip(r.left(), r.top(), r.width(), header_h);
+
+  painter->save();
+  painter->setClipPath(body_path);
+
+  QColor header = GN_STYLE->group.color_header;
+  header.setAlphaF(GN_STYLE->group.header_alpha);
+  painter->setPen(Qt::NoPen);
+  painter->setBrush(header);
+  painter->drawRect(strip);
+
+  // 1px light top bevel + dark bottom bevel
+  painter->setPen(QPen(GN_STYLE->node.color_bevel_top, 1.f));
+  painter->drawLine(QPointF(strip.left(), strip.top() + 0.5f),
+                    QPointF(strip.right(), strip.top() + 0.5f));
+  painter->setPen(QPen(GN_STYLE->node.color_bevel_bottom, 1.f));
+  painter->drawLine(QPointF(strip.left(), strip.bottom() - 0.5f),
+                    QPointF(strip.right(), strip.bottom() - 0.5f));
+  painter->restore();
+
+  // --- Accent index mark on the header's left (the group colour)
+
+  {
+    const float sz = 10.f;
+    const QRectF mark(r.left() + 10.f, r.top() + 0.5f * (header_h - sz), sz, sz);
+    painter->setPen(Qt::NoPen);
+    painter->setBrush(this->color);
+    painter->drawRoundedRect(mark, 1.f, 1.f);
+    painter->setPen(QPen(QColor(255, 255, 255, 40), 1.f));
+    painter->drawLine(QPointF(mark.left() + 0.5f, mark.top() + 0.5f),
+                      QPointF(mark.right() - 0.5f, mark.top() + 0.5f));
+  }
+
+  // --- Border: state is the accent border, never a fill
+
+  QColor pen_color = GN_STYLE->node.color_border;
+  qreal  pen_width = GN_STYLE->group.pen_width;
   if (this->isSelected())
   {
+    pen_color = GN_STYLE->group.color_selected;
     pen_width = GN_STYLE->group.pen_width_selected;
   }
   else if (this->is_hovered)
   {
+    pen_color = GN_STYLE->node.color_border_hovered;
     pen_width = GN_STYLE->group.pen_width_hovered;
   }
-  painter->setPen(QPen(this->color, pen_width));
-
-  // set the fill color with the defined transparency
-  QColor fill_color = this->color;
-  fill_color.setAlphaF(GN_STYLE->group.background_fill_alpha);
-  painter->setBrush(fill_color);
-
-  // draw the rounded rectangle
-  painter->drawRoundedRect(this->rect(),
-                           GN_STYLE->group.rounding_radius,
-                           GN_STYLE->group.rounding_radius);
+  painter->setBrush(Qt::NoBrush);
+  painter->setPen(QPen(pen_color, pen_width));
+  painter->drawRoundedRect(r, radius, radius);
 
   painter->restore();
 }
@@ -411,11 +473,13 @@ void GraphicsGroup::rearrange_z_order_by_size()
               return area_a > area_b; // smallest last, largest first
             });
 
-  qreal z_value = 0.0;
+  // groups sit behind nodes, links and comments; larger groups go furthest
+  // back so a smaller nested group still reads on top of its container
+  qreal z_value = -3.0;
   for (auto item : groups)
   {
     item->setZValue(z_value);
-    z_value += 1.0; // each item is above the previous
+    z_value += 0.01; // each smaller group slightly in front of the previous
   }
 }
 
@@ -428,17 +492,22 @@ void GraphicsGroup::set_caption(const std::string &new_caption)
 void GraphicsGroup::set_color(const QColor &new_color)
 {
   this->color = new_color;
-  this->caption_item->setDefaultTextColor(this->color);
   this->update();
 }
 
 void GraphicsGroup::update_caption_position()
 {
-  QRectF  rect = this->rect();
-  QRectF  caption_bbox = this->caption_item->boundingRect();
-  QPointF top_center = rect.topLeft() +
-                       QPointF(0.5f * (rect.width() - caption_bbox.width()), 0.f);
-  this->caption_item->setPos(top_center);
+  QRectF rect = this->rect();
+  QRectF caption_bbox = this->caption_item->boundingRect();
+
+  // left-aligned inside the header strip, after the accent index mark,
+  // vertically centred in the strip
+  const float pad = 10.f;
+  const float index = 10.f;
+  const float text_x = rect.left() + pad + index + pad;
+  const float text_y = rect.top() +
+                       0.5f * (GN_STYLE->group.header_height - caption_bbox.height());
+  this->caption_item->setPos(QPointF(text_x, text_y));
 }
 
 void GraphicsGroup::update_selected_items()

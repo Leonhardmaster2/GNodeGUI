@@ -42,6 +42,7 @@ public:
 
   GraphicsNode *get_node_out() { return this->node_out; }
   GraphicsNode *get_node_in() { return this->node_in; }
+  LinkType      get_link_type() const { return this->link_type; }
   int           get_port_out_index() const { return this->port_out_index; }
   int           get_port_in_index() const { return this->port_in_index; }
 
@@ -53,6 +54,8 @@ public:
   void     set_endpoints(const QPointF &start_point, const QPointF &end_point);
   void     set_link_type(const LinkType &new_link_type);
   void     set_pen_style(const Qt::PenStyle &new_pen_style);
+  // highlight this link as the target a dragged node would be spliced into
+  void     set_splice_candidate(bool state);
   LinkType toggle_link_type();
   void     update_path();
 
@@ -75,6 +78,7 @@ private:
   LinkType              link_type;
   Qt::PenStyle          pen_style = Qt::DashLine;
   bool                  is_link_hovered = false;
+  bool                  is_splice_candidate = false;
   std::vector<LinkType> link_types = {LinkType::BROKEN_LINE,
                                       LinkType::CIRCUIT,
                                       LinkType::CUBIC,

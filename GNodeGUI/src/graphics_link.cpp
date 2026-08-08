@@ -1,6 +1,9 @@
 /* Copyright (c) 2024 Otto Link. Distributed under the terms of the GNU General
  * Public License. The full license is in the file LICENSE, distributed with
  * this software. */
+#include <algorithm>
+#include <cmath>
+
 #include <QGraphicsScene>
 #include <QPainter>
 #include <QPainterPath>
@@ -41,10 +44,9 @@ GraphicsLink::~GraphicsLink()
 QRectF GraphicsLink::boundingRect() const
 {
   QRectF bbox = this->path().boundingRect();
-  bbox.adjust(-GN_STYLE->link.port_tip_radius,
-              -GN_STYLE->link.port_tip_radius,
-              GN_STYLE->link.port_tip_radius,
-              GN_STYLE->link.port_tip_radius);
+  // margin covers the port tips and the wide splice-candidate glow stroke
+  const qreal m = std::max<qreal>(GN_STYLE->link.port_tip_radius, 8.0);
+  bbox.adjust(-m, -m, m, m);
   return bbox;
 }
 
@@ -96,16 +98,71 @@ void GraphicsLink::paint(QPainter                       *painter,
 
   painter->save();
 
-  QColor pcolor = this->isSelected() ? GN_STYLE->link.color_selected : this->color;
-  float  pwidth = this->is_link_hovered
-                      ? GN_STYLE->link.pen_width_hovered
-                      : (this->isSelected() ? GN_STYLE->link.pen_width_selected
-                                            : GN_STYLE->link.pen_width);
+  // is either endpoint node currently selected or hovered? such a wire is
+  // brightened and widened so it stands out from the surrounding graph
+  const bool endpoint_active =
+      (this->node_out && (this->node_out->isSelected() || this->node_out->is_hovered())) ||
+      (this->node_in && (this->node_in->isSelected() || this->node_in->is_hovered()));
+
+  QColor pcolor;
+  float  pwidth;
+
+  if (this->is_splice_candidate)
+  {
+    // the wire a dragged node is about to be spliced into: chrome accent,
+    // widened, with a soft glow drawn underneath (below)
+    pcolor = GN_STYLE->link.color_selected;
+    pwidth = GN_STYLE->link.pen_width_hovered + 0.5f;
+  }
+  else if (this->isSelected())
+  {
+    pcolor = GN_STYLE->link.color_selected;
+    pwidth = GN_STYLE->link.pen_width_selected;
+  }
+  else if (this->is_link_hovered)
+  {
+    pcolor = this->color.lighter(135);
+    pwidth = GN_STYLE->link.pen_width_hovered;
+  }
+  else if (endpoint_active)
+  {
+    // visibly brighter when a connected node is selected / hovered
+    pcolor = this->color.lighter(140);
+    pwidth = GN_STYLE->link.pen_width_active;
+  }
+  else
+  {
+    // raised base contrast so wires stay legible across the canvas
+    pcolor = this->color.lighter(112);
+    pwidth = GN_STYLE->link.pen_width;
+  }
+
+  // a dashed pen marks the link being dragged; it reads lighter so the
+  // eye keeps tracking the ports, not the wire
+  const bool is_dragging = (this->pen_style == Qt::DashLine);
+  if (is_dragging)
+    painter->setOpacity(0.8);
+
+  // splice-candidate glow: a translucent wide accent stroke under the wire
+  if (this->is_splice_candidate)
+  {
+    QColor glow = GN_STYLE->link.color_selected;
+    glow.setAlphaF(0.28f);
+    QPen glow_pen(glow);
+    glow_pen.setWidthF(pwidth + 6.f);
+    glow_pen.setCapStyle(Qt::RoundCap);
+    glow_pen.setJoinStyle(Qt::RoundJoin);
+    painter->setPen(glow_pen);
+    painter->setBrush(Qt::NoBrush);
+    painter->drawPath(this->path());
+  }
 
   // link
   QPen pen(pcolor);
-  pen.setWidth(pwidth);
-  pen.setStyle(this->pen_style);
+  pen.setWidthF(pwidth);
+  pen.setStyle(this->is_splice_candidate ? Qt::SolidLine : this->pen_style);
+  pen.setCapStyle(Qt::RoundCap);
+  pen.setJoinStyle(Qt::RoundJoin);
   painter->setPen(pen);
   painter->setBrush(Qt::NoBrush);
 
@@ -173,14 +230,46 @@ void GraphicsLink::set_endpoints(const QPointF &start_point, const QPointF &end_
   }
   else if (this->link_type == LinkType::CIRCUIT)
   {
-    QPointF mid_point = 0.5f * (start_point + end_point);
-    new_path.lineTo(QPointF(mid_point.x(), start_point.y()));
-    new_path.lineTo(QPointF(mid_point.x(), end_point.y()));
-    new_path.lineTo(end_point);
+    // orthogonal H/V route with rounded corners (Gaea-style "mathematical"
+    // wire): out a short stub, drop vertically at the midpoint, then in
+    const float mid_x = 0.5f * (start_point.x() + end_point.x());
+    const QPointF c1(mid_x, start_point.y());
+    const QPointF c2(mid_x, end_point.y());
+
+    // corner radius, clamped so it never exceeds half a segment
+    const float seg_v = std::abs(end_point.y() - start_point.y());
+    const float seg_h1 = std::abs(mid_x - start_point.x());
+    const float seg_h2 = std::abs(end_point.x() - mid_x);
+    float r = std::min({12.f, 0.5f * seg_v, seg_h1, seg_h2});
+    if (r < 1.f)
+    {
+      // degenerate (nearly straight): a plain elbow is fine
+      new_path.lineTo(c1);
+      new_path.lineTo(c2);
+      new_path.lineTo(end_point);
+    }
+    else
+    {
+      const float sgn_h1 = (mid_x >= start_point.x()) ? 1.f : -1.f;
+      const float sgn_v = (end_point.y() >= start_point.y()) ? 1.f : -1.f;
+      const float sgn_h2 = (end_point.x() >= mid_x) ? 1.f : -1.f;
+
+      // horizontal stub from start toward the first corner
+      new_path.lineTo(QPointF(c1.x() - sgn_h1 * r, start_point.y()));
+      new_path.quadTo(c1, QPointF(c1.x(), c1.y() + sgn_v * r));
+      // vertical drop to the second corner
+      new_path.lineTo(QPointF(c2.x(), c2.y() - sgn_v * r));
+      new_path.quadTo(c2, QPointF(c2.x() + sgn_h2 * r, end_point.y()));
+      // horizontal into the end
+      new_path.lineTo(end_point);
+    }
   }
   else if (this->link_type == LinkType::CUBIC)
   {
-    float   dx = std::abs(end_point.x() - start_point.x()) * GN_STYLE->link.curvature;
+    // horizontal tangents with a minimum tension so short links still bow
+    float   dx = std::max(GN_STYLE->link.min_tension,
+                        float(std::abs(end_point.x() - start_point.x())) *
+                            GN_STYLE->link.curvature);
     QPointF control_point1(start_point.x() + dx, start_point.y());
     QPointF control_point2(end_point.x() - dx, end_point.y());
     new_path.cubicTo(control_point1, control_point2, end_point);
@@ -232,6 +321,14 @@ void GraphicsLink::set_link_type(const LinkType &new_link_type)
 void GraphicsLink::set_pen_style(const Qt::PenStyle &new_pen_style)
 {
   this->pen_style = new_pen_style;
+}
+
+void GraphicsLink::set_splice_candidate(bool state)
+{
+  if (this->is_splice_candidate == state)
+    return;
+  this->is_splice_candidate = state;
+  this->update();
 }
 
 QPainterPath GraphicsLink::shape() const

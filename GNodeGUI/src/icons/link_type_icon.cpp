@@ -18,7 +18,7 @@ LinkTypeIcon::LinkTypeIcon(float          width,
     : AbstractIcon(width, color, pen_width, parent)
 {
   this->set_path();
-  this->tooltip = "Toggle link type";
+  this->tooltip = "Link style: Bezier / orthogonal";
 }
 
 void LinkTypeIcon::set_path()

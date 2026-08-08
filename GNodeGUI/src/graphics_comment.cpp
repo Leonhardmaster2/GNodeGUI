@@ -6,6 +6,7 @@
 #include <QGraphicsView>
 #include <QInputDialog>
 #include <QPainter>
+#include <QPainterPath>
 
 #include "gnodegui/graphics_comment.hpp"
 #include "gnodegui/logger.hpp"
@@ -79,25 +80,37 @@ void GraphicsComment::paint(QPainter                       *painter,
   Q_UNUSED(widget);
 
   painter->save();
+  painter->setRenderHint(QPainter::Antialiasing, true);
 
-  // background
-  QColor fill_color = GN_STYLE->comment.color_bg;
-  fill_color.setAlphaF(GN_STYLE->comment.background_fill_alpha);
-  painter->setBrush(fill_color);
+  const QRectF r = this->rect();
+  const float  radius = GN_STYLE->comment.rounding_radius;
+
+  // solid panel background so the comment reads as an object
   painter->setPen(Qt::NoPen);
+  painter->setBrush(GN_STYLE->comment.color_bg);
+  painter->drawRoundedRect(r, radius, radius);
 
-  painter->drawRoundedRect(this->rect(),
-                           GN_STYLE->comment.rounding_radius,
-                           GN_STYLE->comment.rounding_radius);
+  // 1px light top bevel, clipped to the rounded panel
+  {
+    QPainterPath clip;
+    clip.addRoundedRect(r, radius, radius);
+    painter->save();
+    painter->setClipPath(clip);
+    painter->setPen(QPen(GN_STYLE->comment.color_bevel_top, 1.f));
+    painter->drawLine(QPointF(r.left() + radius, r.top() + 0.5f),
+                      QPointF(r.right() - radius, r.top() + 0.5f));
+    painter->restore();
+  }
+
+  // 1px dark border
+  painter->setBrush(Qt::NoBrush);
+  painter->setPen(QPen(GN_STYLE->comment.color_border, 1.f));
+  painter->drawRoundedRect(r, radius, radius);
 
   // comment text
   painter->setPen(QPen(GN_STYLE->comment.color_text));
 
-  QRectF text_rect = this->rect();
-  text_rect.adjust(2.f * GN_STYLE->comment.rounding_radius,
-                   2.f * GN_STYLE->comment.rounding_radius,
-                   -2.f * GN_STYLE->comment.rounding_radius,
-                   -2.f * GN_STYLE->comment.rounding_radius);
+  QRectF text_rect = r.adjusted(8.f, 6.f, -8.f, -6.f);
 
   painter->drawText(text_rect,
                     Qt::AlignLeft | Qt::AlignTop | Qt::TextWordWrap,
@@ -110,14 +123,17 @@ void GraphicsComment::set_comment_text(const std::string &new_comment_text)
 {
   this->comment_text = new_comment_text;
 
-  // measure text
+  // measure text against the same inner padding used when painting
+  const float pad_x = 8.f;
+  const float pad_y = 6.f;
+
   QFontMetrics fm(QApplication::font());
   QRect        bounding_rect = fm.boundingRect(
-      QRect(0, 0, (int)GN_STYLE->comment.width, INT_MAX),
+      QRect(0, 0, (int)(GN_STYLE->comment.width - 2.f * pad_x), INT_MAX),
       Qt::AlignLeft | Qt::AlignTop | Qt::TextWordWrap,
       QString::fromStdString(new_comment_text));
 
-  float height = (float)bounding_rect.height() + 4.f * GN_STYLE->comment.rounding_radius;
+  float height = (float)bounding_rect.height() + 2.f * pad_y;
 
   this->setRect(0.f, 0.f, GN_STYLE->comment.width, height);
 

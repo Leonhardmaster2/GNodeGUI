@@ -19,6 +19,7 @@
 
 #pragma once
 #include <QGraphicsPathItem>
+#include <QRectF>
 
 namespace gngui
 {
@@ -63,6 +64,23 @@ public:
    * @param new_tooltip The text to be displayed as the tooltip.
    */
   void set_tooltip(QString new_tooltip) { this->tooltip = new_tooltip; }
+
+  /**
+   * @brief Marks the icon as active/toggled so its chip and glyph adopt the
+   *        chrome accent (used e.g. by the link-type toggle).
+   */
+  void set_active(bool state)
+  {
+    this->is_active = state;
+    this->update();
+  }
+
+  // the chip is a bit larger than the glyph and is the whole hit target
+  QRectF       boundingRect() const override;
+  QPainterPath shape() const override;
+  void         paint(QPainter                       *painter,
+                     const QStyleOptionGraphicsItem *option,
+                     QWidget                        *widget) override;
 
 Q_SIGNALS:
   /**
@@ -142,5 +160,14 @@ protected:
    * Default value is "tooltip".
    */
   QString tooltip = "tooltip";
+
+  // --- chip interaction state (drives the raised-button visuals)
+  bool is_hovered = false;
+  bool is_pressed = false;
+  bool is_active = false;
+
+  // the padding around the glyph that forms the raised chip
+  float chip_margin = 3.f;
+  QRectF chip_rect() const;
 };
 } // namespace gngui

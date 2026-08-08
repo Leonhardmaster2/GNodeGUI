@@ -3,10 +3,12 @@
  * this software. */
 #pragma once
 #include <functional>
+#include <set>
 
 #include <QGraphicsItem>
 #include <QGraphicsView>
 #include <QJsonObject>
+#include <QVariantAnimation>
 
 #include "nlohmann/json.hpp"
 
@@ -66,6 +68,8 @@ public:
   bool execute_new_node_context_menu();
   void toggle_link_type();
   void zoom_to_content();
+  void zoom_to_selection();
+  void animate_fit(const QRectF &target_rect);
 
   // --- Getters
 
@@ -161,6 +165,7 @@ protected:
 
   void contextMenuEvent(QContextMenuEvent *event) override;
   void delete_selected_items();
+  void drawBackground(QPainter *painter, const QRectF &rect) override;
   void drawForeground(QPainter *painter, const QRectF &rect) override;
   void keyPressEvent(QKeyEvent *event) override;
   void keyReleaseEvent(QKeyEvent *event) override;
@@ -185,7 +190,23 @@ private Q_SLOTS:
 
   void on_connection_started(GraphicsNode *from_node, int port_index);
 
+  // alt-drag a node out of its wire chain, reconnecting the neighbours
+  void on_node_alt_drag(GraphicsNode *node);
+
+  // drop a node onto a link to splice it inline on that wire
+  void on_node_dropped_on_link(GraphicsNode *node);
+
+  // live highlight of the link a dragged node would be spliced into
+  void          on_node_drag_moved(GraphicsNode *node);
+  GraphicsLink *find_splice_target(GraphicsNode *node);
+  void          set_splice_highlight(GraphicsLink *link);
+
 private:
+  GraphicsLink *create_graphics_link(GraphicsNode *from,
+                                     int           port_from_index,
+                                     GraphicsNode *to,
+                                     int           port_to_index);
+
   void delete_graphics_link(GraphicsLink *, bool link_will_be_replaced = false);
   void delete_graphics_node(GraphicsNode *p_node);
   bool is_item_static(QGraphicsItem *item) const;
@@ -197,12 +218,58 @@ private:
   std::vector<QGraphicsItem *> static_items; // owned by this
   std::vector<QPoint>          static_items_positions;
 
+  // toolbar link-type toggle, kept so its active state can track the mode
+  class AbstractIcon *link_type_icon = nullptr;
+
   // all nodes available store as a map of (node type, node category)
   std::map<std::string, std::string> node_inventory;
 
   GraphicsLink *temp_link = nullptr;   // Temporary link
   GraphicsNode *source_node = nullptr; // Source node for the connection
+  GraphicsLink *splice_highlight = nullptr; // link lit up during a node drag
   LinkType      current_link_type = LinkType::CUBIC;
+
+  // ctrl-drag a wire: the original in-endpoint is restored or spliced
+  // through the node the wire is dropped onto
+  bool          reroute_pending = false;
+  GraphicsNode *reroute_in_node = nullptr;
+  int           reroute_in_port = -1;
+  int           reroute_out_port = -1;
+
+  // --- Navigation
+
+  // manual panning (middle-drag, or space + left-drag): remembers the last
+  // cursor position so the view can be scrolled by the delta
+  bool   is_panning = false;
+  QPoint pan_last_pos;
+  bool   space_held = false;
+
+  // additive rubber-band selection: nodes selected before the band started
+  // are kept when Shift is down
+  std::vector<QGraphicsItem *> preband_selection;
+
+  // a band gesture is in flight. Tracked separately from preband_selection,
+  // which is only filled for Shift-drags: hosts pause their selection
+  // handling between the started/finished signals, so a gesture that emits
+  // "started" must always emit "finished", Shift or not.
+  bool rubber_band_active = false;
+
+  // smooth zoom-to-rect animation (fit content / zoom to selection)
+  QVariantAnimation *fit_anim = nullptr;
+
+  // One timer drives the indeterminate build bars of every computing node.
+  // GraphicsNode is not a QObject, so it cannot own a timer itself, and a
+  // timer per node would be wasteful anyway.
+  class QTimer                  *compute_timer = nullptr;
+  std::set<class GraphicsNode *> computing_nodes;
+
+  void update_compute_animation();
+
+  void  set_zoom_clamped(qreal factor, QPointF anchor_scene_pos);
+  qreal current_zoom() const;
+  void  start_pan(QPoint pos);
+  void  do_pan(QPoint pos);
+  void  end_pan();
 };
 
 } // namespace gngui
